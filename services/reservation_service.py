@@ -7,11 +7,15 @@ from models.reservation import (
     SeatReservation, ReservationStatus, ReservationCheckIn,
     CheckInStatus
 )
+from models.notification import Notification, NotificationType
 from utils.helpers import generate_random_string
 from datetime import datetime, date, time, timedelta
 import qrcode
 import io
 import base64
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class ReservationService:
@@ -231,7 +235,62 @@ class ReservationService:
         self.db.commit()
         self.db.refresh(reservation)
         
+        self._send_reservation_confirmation(reservation, user, area, seat)
+        
         return True, "预订成功", reservation
+    
+    def _send_reservation_confirmation(self, reservation: SeatReservation,
+                                         user: User, area: DiningArea, seat: Seat) -> None:
+        try:
+            if reservation.status == ReservationStatus.PENDING:
+                status_text = "待审核"
+                title = "座位预约已提交，等待审核"
+            else:
+                status_text = "已确认"
+                title = "座位预约成功"
+            
+            content_parts = [
+                f"您的座位预约 {status_text}！",
+                f"预约号: {reservation.reservation_no}",
+                f"日期: {reservation.reservation_date}",
+                f"时间: {reservation.start_time} - {reservation.end_time}",
+                f"区域: {area.name}",
+                f"座位号: {seat.seat_number}",
+                f"人数: {reservation.number_of_guests} 人"
+            ]
+            
+            if reservation.purpose:
+                content_parts.append(f"用途: {reservation.purpose}")
+            
+            if reservation.special_requests:
+                content_parts.append(f"特殊要求: {reservation.special_requests}")
+            
+            if reservation.status == ReservationStatus.CONFIRMED:
+                content_parts.append(f"签到码: {reservation.check_in_code}")
+                content_parts.append("请准时到达，提前15分钟可扫码签到。")
+            
+            content = "\n".join(content_parts)
+            
+            notification = Notification(
+                user_id=user.id,
+                title=title,
+                content=content,
+                notification_type=NotificationType.RESERVATION,
+                reference_id=reservation.id,
+                reference_type="reservation_confirm",
+                action_url=f"/reservations/{reservation.id}",
+                action_text="查看详情",
+                priority=0
+            )
+            
+            self.db.add(notification)
+            self.db.commit()
+            
+            logger.info(f"Reservation confirmation sent to user {user.id} for reservation {reservation.reservation_no}")
+            
+        except Exception as e:
+            logger.error(f"Error sending reservation confirmation: {e}", exc_info=True)
+            self.db.rollback()
 
     def _generate_qr_code_data(self, check_in_code: str, user_id: int, seat_id: int) -> str:
         data = f"CANT:{check_in_code}:U{user_id}:S{seat_id}:{datetime.now().strftime('%Y%m%d%H%M')}"

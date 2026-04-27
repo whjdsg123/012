@@ -117,6 +117,23 @@ async def startup_event():
             print("数据库连接失败")
     except Exception as e:
         print(f"初始化数据库时出错: {e}")
+    
+    try:
+        from scheduler.scheduler import init_scheduler
+        init_scheduler()
+        print("任务调度器已启动")
+    except Exception as e:
+        print(f"启动任务调度器时出错: {e}")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    try:
+        from scheduler.scheduler import shutdown_scheduler
+        shutdown_scheduler()
+        print("任务调度器已关闭")
+    except Exception as e:
+        print(f"关闭任务调度器时出错: {e}")
 
 
 @app.get("/")

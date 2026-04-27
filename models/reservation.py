@@ -119,6 +119,8 @@ class SeatReservation(Base):
     check_in_status = Column(Enum(CheckInStatus), default=CheckInStatus.PENDING)
     check_in_time = Column(DateTime)
     check_out_time = Column(DateTime)
+    reminder_sent = Column(Boolean, default=False)
+    hour_reminder_sent = Column(Boolean, default=False)
     notes = Column(Text)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

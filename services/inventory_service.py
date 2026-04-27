@@ -6,8 +6,13 @@ from models.inventory import (
     UnitType, InventoryStatus
 )
 from models.food_safety import TemperatureLog, TemperatureType
-from datetime import datetime, date
+from models.notification import Notification, NotificationType
+from models.user import User, UserType
+from datetime import datetime, date, timedelta
 from decimal import Decimal
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class InventoryService:
@@ -167,6 +172,8 @@ class InventoryService:
             inventory.last_purchase_price = unit_cost
             inventory.last_purchase_date = date.today()
         
+        old_status = inventory.status
+        
         if quantity_after <= 0:
             inventory.status = InventoryStatus.OUT_OF_STOCK
         elif quantity_after <= float(ingredient.minimum_stock):
@@ -178,7 +185,60 @@ class InventoryService:
         self.db.commit()
         self.db.refresh(inventory)
         
+        if quantity_change < 0 and old_status == InventoryStatus.IN_STOCK:
+            if inventory.status in [InventoryStatus.LOW_STOCK, InventoryStatus.OUT_OF_STOCK]:
+                self._trigger_inventory_alert(ingredient, inventory)
+        
         return True, "库存更新成功", inventory
+    
+    def _trigger_inventory_alert(self, ingredient: Ingredient, inventory: Inventory) -> None:
+        try:
+            cutoff_time = datetime.now() - timedelta(hours=4)
+            
+            existing_alert = self.db.query(Notification).filter(
+                Notification.reference_id == ingredient.id,
+                Notification.notification_type == NotificationType.INVENTORY,
+                Notification.created_at >= cutoff_time
+            ).first()
+            
+            if existing_alert:
+                logger.info(f"Inventory alert for {ingredient.name} already sent recently, skipping")
+                return
+            
+            admin_users = self.db.query(User).filter(
+                User.user_type.in_([UserType.ADMIN, UserType.STAFF]),
+                User.status == 'active'
+            ).all()
+            
+            if not admin_users:
+                logger.warning("No admin users found to notify inventory alert")
+                return
+            
+            status_text = "库存预警" if inventory.status == InventoryStatus.LOW_STOCK else "库存耗尽"
+            title = f"{status_text}: {ingredient.name}"
+            content = (
+                f"食材 {ingredient.name} 当前库存为 {float(inventory.quantity)} {ingredient.unit.value}，"
+                f"低于最低库存 {float(ingredient.minimum_stock)} {ingredient.unit.value}，请及时补充。"
+            )
+            
+            for admin in admin_users:
+                notification = Notification(
+                    user_id=admin.id,
+                    title=title,
+                    content=content,
+                    notification_type=NotificationType.INVENTORY,
+                    reference_id=ingredient.id,
+                    reference_type="ingredient",
+                    priority=1
+                )
+                self.db.add(notification)
+            
+            self.db.commit()
+            logger.info(f"Inventory alert sent for {ingredient.name} to {len(admin_users)} admins")
+            
+        except Exception as e:
+            logger.error(f"Error triggering inventory alert: {e}", exc_info=True)
+            self.db.rollback()
 
     def check_low_stock(self) -> List[Dict]:
         low_stock_items = self.db.query(

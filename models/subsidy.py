@@ -65,6 +65,7 @@ class UserSubsidy(Base):
     frozen_by_id = Column(Integer, ForeignKey('users.id'))
     valid_from = Column(Date)
     valid_to = Column(Date)
+    notification_sent = Column(Boolean, default=False)
     notes = Column(Text)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

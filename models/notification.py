@@ -90,6 +90,7 @@ class Todo(Base):
     due_date = Column(DateTime)
     reminder_sent = Column(Boolean, default=False)
     reminder_sent_at = Column(DateTime)
+    overdue_notification_sent = Column(Boolean, default=False)
     completed_at = Column(DateTime)
     completed_by_id = Column(Integer, ForeignKey('users.id'))
     completion_notes = Column(Text)

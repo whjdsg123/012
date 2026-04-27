@@ -1,14 +1,18 @@
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Dict
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, func
 from models.production import Recipe, RecipeStatus, RecipeIngredient, DifficultyLevel
 from models.recipe_review import (
     RecipeReview, ReviewStatus, RecipeSimilarity
 )
-from models.user import User
-from datetime import datetime
+from models.user import User, UserType
+from models.notification import Notification, NotificationType
+from datetime import datetime, timedelta
 import difflib
 from collections import Counter
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class RecipeReviewService:
@@ -262,8 +266,67 @@ class RecipeReviewService:
         recipe.published_at = datetime.now()
         
         self.db.commit()
+        self.db.refresh(recipe)
+        
+        self._send_recipe_publish_notification(recipe)
         
         return True, "菜谱已发布"
+    
+    def _send_recipe_publish_notification(self, recipe: Recipe) -> None:
+        try:
+            existing_notification = self.db.query(Notification).filter(
+                Notification.reference_id == recipe.id,
+                Notification.notification_type == NotificationType.RECIPE,
+                Notification.reference_type == "recipe_publish"
+            ).first()
+            
+            if existing_notification:
+                logger.info(f"Recipe publish notification for {recipe.name} already sent")
+                return
+            
+            title = f"新菜品上架: {recipe.name}"
+            
+            content_parts = [f"新菜品「{recipe.name}」已上架！"]
+            if recipe.category:
+                content_parts.append(f"分类: {recipe.category}")
+            if recipe.cuisine_type:
+                content_parts.append(f"菜系: {recipe.cuisine_type}")
+            if recipe.difficulty:
+                content_parts.append(f"难度: {recipe.difficulty.value}")
+            if recipe.prep_time_minutes or recipe.cook_time_minutes:
+                total_time = (recipe.prep_time_minutes or 0) + (recipe.cook_time_minutes or 0)
+                content_parts.append(f"烹饪时间: {total_time} 分钟")
+            if recipe.calories_per_serving:
+                content_parts.append(f"每份热量: {recipe.calories_per_serving} kcal")
+            
+            content = "\n".join(content_parts)
+            
+            all_active_users = self.db.query(User).filter(
+                User.status == 'active'
+            ).all()
+            
+            notification_count = 0
+            for user in all_active_users:
+                notification = Notification(
+                    user_id=user.id,
+                    title=title,
+                    content=content,
+                    notification_type=NotificationType.RECIPE,
+                    reference_id=recipe.id,
+                    reference_type="recipe_publish",
+                    action_url=f"/recipes/{recipe.id}",
+                    action_text="查看详情",
+                    priority=0
+                )
+                self.db.add(notification)
+                notification_count += 1
+            
+            self.db.commit()
+            logger.info(f"Recipe publish notification sent to {notification_count} users for recipe: {recipe.name}")
+            
+        except Exception as e:
+            logger.error(f"Error sending recipe publish notification: {e}", exc_info=True)
+            self.db.rollback()
 
     def get_recipe_reviews(self, recipe_id: int) -> List[RecipeReview]:
         return self.db.query(RecipeReview).filter(

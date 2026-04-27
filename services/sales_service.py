@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, func
 from models.user import User
@@ -8,9 +8,13 @@ from models.sales import (
     DailyReport
 )
 from models.subsidy import SubsidyUsage
+from models.notification import Notification, NotificationType, Todo, TodoPriority
 from utils.helpers import generate_order_no
 from datetime import datetime, date, timedelta
 from decimal import Decimal
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class SalesService:
@@ -252,6 +256,9 @@ class SalesService:
         self.db.commit()
         self.db.refresh(transaction)
         
+        self._send_transaction_notification(transaction, user, transaction_items, subsidy_used, balance_used)
+        self._create_evaluation_reminder(transaction, user)
+        
         return {
             "success": True,
             "transaction": transaction,
@@ -263,6 +270,104 @@ class SalesService:
                 "cash_used": cash_used
             }
         }
+    
+    def _send_transaction_notification(self, transaction: Transaction, user: User,
+                                        items: List[dict], subsidy_used: float,
+                                        balance_used: float) -> None:
+        try:
+            title = "消费通知"
+            
+            content_parts = [f"您在食堂消费了 {transaction.total_amount} 元"]
+            
+            item_names = ", ".join([f"{item['menu_item'].name} x{item['quantity']}" for item in items[:3]])
+            if len(items) > 3:
+                item_names += f" 等{len(items)}项"
+            content_parts.append(f"商品: {item_names}")
+            
+            payment_parts = []
+            if subsidy_used > 0:
+                payment_parts.append(f"补贴: {subsidy_used} 元")
+            if balance_used > 0:
+                payment_parts.append(f"余额: {balance_used} 元")
+            if transaction.cash_used and float(transaction.cash_used) > 0:
+                payment_parts.append(f"现金/第三方: {transaction.cash_used} 元")
+            
+            if payment_parts:
+                content_parts.append("支付方式: " + "，".join(payment_parts))
+            
+            content_parts.append(f"交易号: {transaction.transaction_no}")
+            content_parts.append(f"时间: {transaction.created_at}")
+            
+            content = "\n".join(content_parts)
+            
+            notification = Notification(
+                user_id=user.id,
+                title=title,
+                content=content,
+                notification_type=NotificationType.SALES,
+                reference_id=transaction.id,
+                reference_type="transaction",
+                priority=0
+            )
+            
+            self.db.add(notification)
+            self.db.commit()
+            
+            logger.info(f"Transaction notification sent to user {user.id} for transaction {transaction.transaction_no}")
+            
+        except Exception as e:
+            logger.error(f"Error sending transaction notification: {e}", exc_info=True)
+            self.db.rollback()
+    
+    def _create_evaluation_reminder(self, transaction: Transaction, user: User) -> None:
+        try:
+            existing_todo = self.db.query(Todo).filter(
+                Todo.user_id == user.id,
+                Todo.reference_id == transaction.id,
+                Todo.reference_type == "meal_evaluation"
+            ).first()
+            
+            if existing_todo:
+                return
+            
+            due_date = datetime.now() + timedelta(hours=24)
+            
+            todo = Todo(
+                user_id=user.id,
+                title="用餐评价待填",
+                description=f"请对您在 {transaction.created_at.strftime('%Y-%m-%d %H:%M')} 的用餐进行评价",
+                status="pending",
+                priority=TodoPriority.LOW,
+                category="meal_evaluation",
+                reference_id=transaction.id,
+                reference_type="meal_evaluation",
+                action_url=f"/transactions/{transaction.id}/evaluate",
+                action_text="去评价",
+                due_date=due_date
+            )
+            
+            self.db.add(todo)
+            
+            notification = Notification(
+                user_id=user.id,
+                title="用餐评价待填",
+                content=f"感谢您的用餐！请对本次用餐进行评价，帮助我们改进服务。",
+                notification_type=NotificationType.MESSAGE,
+                reference_id=transaction.id,
+                reference_type="meal_evaluation",
+                action_url=f"/transactions/{transaction.id}/evaluate",
+                action_text="去评价",
+                priority=0
+            )
+            
+            self.db.add(notification)
+            self.db.commit()
+            
+            logger.info(f"Evaluation reminder created for user {user.id}, transaction {transaction.transaction_no}")
+            
+        except Exception as e:
+            logger.error(f"Error creating evaluation reminder: {e}", exc_info=True)
+            self.db.rollback()
 
     def get_transaction_by_id(self, transaction_id: int) -> Optional[Transaction]:
         return self.db.query(Transaction).filter(Transaction.id == transaction_id).first()
